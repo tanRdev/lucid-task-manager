@@ -273,7 +273,7 @@ final class ProcessMonitor {
 
     /// Why a process needs an explicit extra confirmation before killing,
     /// or nil when the standard single confirmation is sufficient.
-    static func riskFactor(for process: LucidProcess, currentUserID: uid_t = geteuid()) -> String? {
+    nonisolated static func riskFactor(for process: LucidProcess, currentUserID: uid_t = geteuid()) -> String? {
         if process.origin.requiresConfirmation {
             return "origin is unknown"
         }
@@ -284,7 +284,7 @@ final class ProcessMonitor {
     }
 
     /// Pure decision split applied before any signal is sent — unit-testable.
-    static func classifyKillTargets(
+    nonisolated static func classifyKillTargets(
         _ processes: [LucidProcess],
         confirmedRisky: Bool,
         currentUserID: uid_t = geteuid()

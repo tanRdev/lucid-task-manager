@@ -484,7 +484,8 @@ struct ProcessDictionary {
     // MARK: - Smart Lookup (multi-layer identification)
 
     /// Cache for heuristic/path results (dictionary hits skip the cache).
-    private static let lookupCache = NSCache<NSString, LookupBox>()
+    /// `NSCache` is internally thread-safe, so sharing it across isolation domains is sound.
+    nonisolated(unsafe) private static let lookupCache = NSCache<NSString, LookupBox>()
 
     private final class LookupBox: NSObject {
         let processDescription: String

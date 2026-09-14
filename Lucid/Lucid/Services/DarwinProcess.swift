@@ -196,7 +196,9 @@ enum DarwinProcess {
 
         guard result == KERN_SUCCESS else { return nil }
 
-        let pageSize = UInt64(vm_kernel_page_size)
+        var kernelPageSize: vm_size_t = 0
+        guard host_page_size(mach_host_self(), &kernelPageSize) == KERN_SUCCESS else { return nil }
+        let pageSize = UInt64(kernelPageSize)
         let usedPages = UInt64(stats.active_count)
             + UInt64(stats.wire_count)
             + UInt64(stats.compressor_page_count)

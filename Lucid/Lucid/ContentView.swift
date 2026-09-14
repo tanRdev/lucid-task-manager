@@ -332,28 +332,42 @@ struct DetailView: View {
             }
         }
 
-        result.sort { lhs, rhs in
-            let ordered: Bool
+        // Swap operands for descending order instead of negating the result:
+        // `!(a < b)` is true for equal keys in both directions, which is not a
+        // strict weak ordering and makes rows with equal values (most have 0% CPU)
+        // shuffle on every refresh. Ties fall back to PID so order is deterministic.
+        result.sort { first, second in
+            let (lhs, rhs) = sortAscending ? (first, second) : (second, first)
+            let comparison: ComparisonResult
             switch sortKey {
             case .name:
-                ordered = lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+                comparison = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
             case .origin:
-                ordered = lhs.origin.rawValue < rhs.origin.rawValue
+                comparison = compare(lhs.origin.rawValue, rhs.origin.rawValue)
             case .description:
-                ordered = lhs.description.localizedCaseInsensitiveCompare(rhs.description) == .orderedAscending
+                comparison = lhs.description.localizedCaseInsensitiveCompare(rhs.description)
             case .cpu:
-                ordered = lhs.cpuUsage < rhs.cpuUsage
+                comparison = compare(lhs.cpuUsage, rhs.cpuUsage)
             case .memory:
-                ordered = lhs.memoryBytes < rhs.memoryBytes
+                comparison = compare(lhs.memoryBytes, rhs.memoryBytes)
             case .pid:
-                ordered = lhs.pid < rhs.pid
+                comparison = compare(lhs.pid, rhs.pid)
             case .ports:
-                ordered = (lhs.ports.first ?? 0) < (rhs.ports.first ?? 0)
+                comparison = compare(lhs.ports.first ?? 0, rhs.ports.first ?? 0)
             }
-            return sortAscending ? ordered : !ordered
+            if comparison != .orderedSame {
+                return comparison == .orderedAscending
+            }
+            return first.pid < second.pid
         }
 
         displayedProcesses = result
+    }
+
+    private func compare<T: Comparable>(_ lhs: T, _ rhs: T) -> ComparisonResult {
+        if lhs < rhs { return .orderedAscending }
+        if lhs > rhs { return .orderedDescending }
+        return .orderedSame
     }
 
     @ViewBuilder

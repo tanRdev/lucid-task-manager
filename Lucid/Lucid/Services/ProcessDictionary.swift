@@ -507,7 +507,7 @@ struct ProcessDictionary {
 
         // 2. NSWorkspace — identifies GUI applications by PID
         if let appName = nsAppName {
-            return (appName, .user)
+            return (plainEnglishAppDescription(appName: appName, processName: name), .user)
         }
 
         let cacheKey = "\(name)|\(path)" as NSString
@@ -523,7 +523,7 @@ struct ProcessDictionary {
         } else if let patternResult = patternBasedLookup(name: name) {
             result = patternResult
         } else {
-            result = (name, .unknown)
+            result = (fallbackDescription(name: name), .unknown)
         }
 
         lookupCache.setObject(LookupBox(result.0, result.1), forKey: cacheKey)
@@ -545,7 +545,7 @@ struct ProcessDictionary {
         let beforeApp = path[path.startIndex..<appRange.lowerBound]
         let appName = String(beforeApp.split(separator: "/").last ?? "")
 
-        guard !appName.isEmpty else { return nil }
+        guard appName.count > 3, appName.localizedCaseInsensitiveCompare("com") != .orderedSame else { return nil }
 
         // Determine if this process IS the app or a helper/subprocess of it
         let isHelper = name != appName
@@ -554,7 +554,7 @@ struct ProcessDictionary {
         if isHelper {
             return ("\(appName) (\(humanizeProcessRole(name)))", classifiedOrigin)
         } else {
-            return (appName, classifiedOrigin)
+            return (plainEnglishAppDescription(appName: appName, processName: name), classifiedOrigin)
         }
     }
 
@@ -587,17 +587,17 @@ struct ProcessDictionary {
 
         // User application paths
         if path.hasPrefix("/Applications/") {
-            return ("\(name)", .user)
+            return (fallbackDescription(name: name), .user)
         }
 
         // User home directory paths
         if path.contains("/Users/") {
-            return ("\(name)", .user)
+            return (fallbackDescription(name: name), .user)
         }
 
         // Homebrew / developer tools
         if path.hasPrefix("/opt/homebrew/") || path.hasPrefix("/usr/local/") {
-            return ("\(name)", .user)
+            return ("\(name) (Developer Tool)", .user)
         }
 
         return nil
@@ -678,6 +678,36 @@ struct ProcessDictionary {
     private static func humanizeDotNotation(_ name: String) -> String {
         // "WebKit.Networking" → "WebKit Networking"
         name.replacingOccurrences(of: ".", with: " ")
+    }
+
+    /// Avoid repeating the raw process name as its own description.
+    private static func plainEnglishAppDescription(appName: String, processName: String) -> String {
+        let trimmed = appName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return processName }
+        if trimmed.localizedCaseInsensitiveCompare(processName) == .orderedSame {
+            if trimmed.localizedCaseInsensitiveContains("helper") {
+                return "\(trimmed) Process"
+            }
+            return "\(trimmed) Application"
+        }
+        return trimmed
+    }
+
+    private static func fallbackDescription(name: String) -> String {
+        if name.localizedCaseInsensitiveContains("helper") {
+            return "\(name) Process"
+        }
+        let lowered = name.lowercased()
+        if lowered.hasSuffix("daemon") || lowered.hasSuffix("service") || lowered.hasSuffix("agent") {
+            return "\(name) (Background Process)"
+        }
+        if name.hasSuffix("d"), name.count > 3, name == lowered {
+            return "\(name) (Background Process)"
+        }
+        if name.contains(".") {
+            return humanizeDotNotation(name)
+        }
+        return "\(name) Application"
     }
 
     private static func describeSystemPath(name: String, path: String) -> String {

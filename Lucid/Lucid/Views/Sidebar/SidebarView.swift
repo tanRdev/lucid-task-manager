@@ -43,36 +43,38 @@ struct SidebarView: View {
     }
 
     var body: some View {
-        List(selection: selection) {
-            Section("Filters") {
-                filterRow(
-                    title: "All Processes",
-                    icon: "square.grid.2x2",
-                    count: monitor.filterCounts.total
-                )
-                .tag(FilterCategory.all)
+        VStack(spacing: 0) {
+            metricsHeader
+            List(selection: selection) {
+                Section("Filters") {
+                    filterRow(
+                        title: "All Processes",
+                        icon: "square.grid.2x2",
+                        count: monitor.filterCounts.total
+                    )
+                    .tag(FilterCategory.all)
 
-                filterRow(
-                    title: "System",
-                    icon: "gearshape.fill",
-                    count: monitor.filterCounts.system
-                )
-                .tag(FilterCategory.system)
+                    filterRow(
+                        title: "System",
+                        icon: "gearshape.fill",
+                        count: monitor.filterCounts.system
+                    )
+                    .tag(FilterCategory.system)
 
-                filterRow(
-                    title: "User",
-                    icon: "person.fill",
-                    count: monitor.filterCounts.user
-                )
-                .tag(FilterCategory.user)
+                    filterRow(
+                        title: "User",
+                        icon: "person.fill",
+                        count: monitor.filterCounts.user
+                    )
+                    .tag(FilterCategory.user)
 
-                filterRow(
-                    title: "Unknown",
-                    icon: "questionmark.circle.fill",
-                    count: monitor.filterCounts.unknown
-                )
-                .tag(FilterCategory.unknown)
-            }
+                    filterRow(
+                        title: "Unknown",
+                        icon: "questionmark.circle.fill",
+                        count: monitor.filterCounts.unknown
+                    )
+                    .tag(FilterCategory.unknown)
+                }
 
             if !monitor.activePorts.isEmpty {
                 Section("Ports") {
@@ -87,10 +89,9 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        }
         .safeAreaInset(edge: .bottom) {
-            VStack(alignment: .leading, spacing: 10) {
-                metricsRow
-
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     PulsingStatusDot()
 
@@ -190,8 +191,8 @@ struct SidebarView: View {
         return monitor.isRunning ? "Live" : "Paused"
     }
 
-    private var metricsRow: some View {
-        HStack(spacing: 14) {
+    private var metricsHeader: some View {
+        HStack(spacing: 12) {
             MetricItem(
                 label: "CPU",
                 value: String(format: "%.0f%%", monitor.stats.cpuUsage),
@@ -199,19 +200,23 @@ struct SidebarView: View {
                 currentValue: monitor.stats.cpuUsage
             )
             MetricItem(
-                label: "Mem",
+                label: "Memory",
                 value: String(format: "%.0f%%", monitor.stats.memoryUsage),
                 threshold: 80.0,
                 currentValue: monitor.stats.memoryUsage
             )
             MetricItem(
-                label: "Proc",
+                label: "Processes",
                 value: LucidFormat.count(monitor.filterCounts.total),
                 threshold: 500,
                 currentValue: Double(monitor.filterCounts.total)
             )
             Spacer(minLength: 0)
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.bar)
     }
 
     private func runKill(
@@ -314,7 +319,7 @@ struct MetricItem: View {
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.secondary)
             Text(verbatim: value)
-                .font(.caption.monospacedDigit().weight(.medium))
+                .font(.headline.monospacedDigit())
                 .foregroundStyle(statusColor)
         }
         .accessibilityElement(children: .combine)

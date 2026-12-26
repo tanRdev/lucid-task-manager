@@ -3,7 +3,7 @@ set -euo pipefail
 
 APP_NAME="Lucid"
 CONFIGURATION="${1:-release}"
-VERSION="${2:-1.1.0}"
+VERSION="${2:-1.1.2}"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "Error: DMG builds are macOS-only." >&2

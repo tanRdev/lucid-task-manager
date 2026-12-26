@@ -29,13 +29,10 @@ struct LucidProcess: Identifiable, Hashable, Comparable, Sendable {
 
     var isProtected: Bool { origin.isProtected }
 
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(identity)
-    }
+    /// First listening port, or `UInt16.max` when none so empty rows sort last.
+    var primaryPort: UInt16 { ports.min() ?? .max }
 
-    static func == (lhs: LucidProcess, rhs: LucidProcess) -> Bool {
-        lhs.identity == rhs.identity
-    }
+    var originSortKey: String { origin.rawValue }
 
     static func < (lhs: LucidProcess, rhs: LucidProcess) -> Bool {
         lhs.name < rhs.name

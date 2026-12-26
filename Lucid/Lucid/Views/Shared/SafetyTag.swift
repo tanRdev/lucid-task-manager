@@ -4,17 +4,26 @@ struct OriginTag: View {
     let origin: ProcessOrigin
 
     var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: origin.systemImage)
-                .font(.system(size: 9, weight: .semibold))
+        HStack(spacing: 5) {
+            Circle()
+                .fill(color)
+                .frame(width: 6, height: 6)
             Text(origin.label)
-                .font(.caption.weight(.semibold))
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
-        .foregroundStyle(origin.color)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .background(origin.color.opacity(0.16), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Origin \(origin.label)")
+    }
+
+    private var color: Color {
+        switch origin {
+        case .system:
+            return LucidTheme.originSystem
+        case .user:
+            return LucidTheme.originUser
+        case .unknown:
+            return LucidTheme.originUnknown
+        }
     }
 }

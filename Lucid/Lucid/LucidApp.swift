@@ -6,11 +6,19 @@ struct LucidApp: App {
     @State private var lifecycleObservers: [Any] = []
     @AppStorage("pauseWhenInactive") private var pauseWhenInactive = false
 
+    init() {
+        if ProcessInfo.processInfo.environment["LUCID_SELF_CHECK"] == "1" {
+            let passed = ProcessListQuery.runSelfCheck()
+            FileHandle.standardError.write(Data((passed ? "self-check passed\n" : "self-check failed\n").utf8))
+            exit(passed ? 0 : 1)
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()
                 .environment(monitor)
-                .frame(minWidth: 1100, minHeight: 750)
+                .frame(minWidth: 1100, minHeight: 700)
                 .onAppear {
                     monitor.start()
                     setupLifecycleObservers()

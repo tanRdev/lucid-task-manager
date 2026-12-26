@@ -118,8 +118,35 @@ final class LucidTests: XCTestCase {
         XCTAssertNotEqual(a, b)
         XCTAssertNotEqual(a.id, b.id)
 
-        let same = makeProcess(pid: 1234, startTime: 100, name: "Different")
-        XCTAssertEqual(a, same)
+        let sameIdentity = makeProcess(pid: 1234, startTime: 100, name: "Different")
+        XCTAssertEqual(a.id, sameIdentity.id)
+        XCTAssertNotEqual(a, sameIdentity)
+
+        let sameValues = makeProcess(pid: 1234, startTime: 100)
+        XCTAssertEqual(a, sameValues)
+    }
+
+    func testProcessListQueryClearsSearchWithoutDroppingRows() throws {
+        let processes = [
+            makeProcess(pid: 1, name: "Cursor", description: "Grok Build", cpuUsage: 1),
+            makeProcess(pid: 2, name: "Finder", description: "macOS Finder", cpuUsage: 4, origin: .system)
+        ]
+        let filtered = ProcessListQuery.apply(
+            processes: processes,
+            filter: .all,
+            searchText: "cursor",
+            sortOrder: [KeyPathComparator(\LucidProcess.cpuUsage, order: .reverse)]
+        )
+        XCTAssertEqual(filtered.map(\.pid), [1])
+
+        let cleared = ProcessListQuery.apply(
+            processes: processes,
+            filter: .all,
+            searchText: "",
+            sortOrder: [KeyPathComparator(\LucidProcess.cpuUsage, order: .reverse)]
+        )
+        XCTAssertEqual(cleared.map(\.pid), [2, 1])
+        XCTAssertTrue(ProcessListQuery.runSelfCheck())
     }
 
     func testProtectedOriginBlocksTermination() throws {

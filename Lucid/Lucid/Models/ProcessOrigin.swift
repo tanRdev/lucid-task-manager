@@ -1,7 +1,7 @@
-import SwiftUI
+import Foundation
 
 /// Heuristic ownership/origin of a process — not a guarantee that termination is safe.
-enum ProcessOrigin: String, Codable, Hashable, Sendable {
+enum ProcessOrigin: String, Codable, Hashable, Sendable, Comparable {
     case system
     case user
     case unknown
@@ -20,17 +20,6 @@ enum ProcessOrigin: String, Codable, Hashable, Sendable {
     /// to trust a single-click kill.
     var requiresConfirmation: Bool {
         self == .unknown
-    }
-
-    var color: Color {
-        switch self {
-        case .system:
-            return LucidTheme.originSystem
-        case .user:
-            return LucidTheme.originUser
-        case .unknown:
-            return LucidTheme.originUnknown
-        }
     }
 
     var label: String {
@@ -53,5 +42,9 @@ enum ProcessOrigin: String, Codable, Hashable, Sendable {
         case .unknown:
             return "questionmark.circle.fill"
         }
+    }
+
+    static func < (lhs: ProcessOrigin, rhs: ProcessOrigin) -> Bool {
+        lhs.rawValue < rhs.rawValue
     }
 }

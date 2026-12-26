@@ -27,36 +27,11 @@ struct ContentView: View {
     }
 }
 
-enum ProcessSortKey: String, CaseIterable, Identifiable, Sendable {
-    case name
-    case origin
-    case description
-    case cpu
-    case memory
-    case pid
-    case ports
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .name: return "Name"
-        case .origin: return "Origin"
-        case .description: return "Description"
-        case .cpu: return "CPU"
-        case .memory: return "Memory"
-        case .pid: return "PID"
-        case .ports: return "Ports"
-        }
-    }
-}
-
 struct DetailView: View {
     @Environment(ProcessMonitor.self) var monitor
     @Binding var inspectorPresented: Bool
     @State private var searchText = ""
-    @State private var sortKey: ProcessSortKey = .cpu
-    @State private var sortAscending = false
+    @State private var sortOrder = [KeyPathComparator(\LucidProcess.cpuUsage, order: .reverse)]
     @State private var killTarget: LucidProcess?
     @State private var multiKillTargets: [LucidProcess] = []
     @State private var riskyKillTargets: [LucidProcess] = []
@@ -66,6 +41,7 @@ struct DetailView: View {
     @State private var inspectedProcess: LucidProcess?
     /// Cached filter/sort output — avoids re-sorting hundreds of rows on every body pass.
     @State private var displayedProcesses: [LucidProcess] = []
+    @State private var rebuildGeneration = 0
 
     private var killErrorBinding: Binding<Bool> {
         Binding(
@@ -117,37 +93,42 @@ struct DetailView: View {
     }
 
     private var mainColumn: some View {
-        Group {
+        ZStack {
+            StyledTable(
+                processes: displayedProcesses,
+                selection: $selection,
+                sortOrder: $sortOrder
+            )
+            .contextMenu {
+                contextMenuContent(for: selection)
+            }
+            .onTapGesture(count: 2) {
+                if let id = selection.first,
+                   let process = displayedProcesses.first(where: { $0.identity == id }) {
+                    inspectedProcess = process
+                    inspectorPresented = true
+                }
+            }
+            .opacity(displayedProcesses.isEmpty ? 0 : 1)
+            .allowsHitTesting(!displayedProcesses.isEmpty)
+
             if monitor.isLoading && monitor.processes.isEmpty {
                 ContentUnavailableView("Loading processes…", systemImage: "arrow.triangle.2.circlepath")
             } else if displayedProcesses.isEmpty {
                 emptyState
-            } else {
-                StyledTable(
-                    processes: displayedProcesses,
-                    selection: $selection
-                )
-                .contextMenu(forSelectionType: ProcessIdentity.self) { selectedIDs in
-                    contextMenuContent(for: selectedIDs)
-                } primaryAction: { selectedIDs in
-                    if let id = selectedIDs.first,
-                       let process = displayedProcesses.first(where: { $0.identity == id }) {
-                        inspectedProcess = process
-                        inspectorPresented = true
-                    }
-                }
             }
         }
         .background(LucidTheme.backgroundBase)
         .navigationTitle("Processes")
         .navigationSubtitle(subtitle)
         .searchable(text: $searchText, placement: .toolbar, prompt: "Search processes")
-        .onAppear { rebuildDisplayedProcesses() }
-        .onChange(of: monitor.lastUpdated) { _, _ in rebuildDisplayedProcesses() }
-        .onChange(of: monitor.selectedFilter) { _, _ in rebuildDisplayedProcesses() }
-        .onChange(of: searchText) { _, _ in rebuildDisplayedProcesses() }
-        .onChange(of: sortKey) { _, _ in rebuildDisplayedProcesses() }
-        .onChange(of: sortAscending) { _, _ in rebuildDisplayedProcesses() }
+        .onAppear {
+            rebuildDisplayedProcesses()
+        }
+        .onChange(of: monitor.lastUpdated) { _, _ in scheduleRebuild() }
+        .onChange(of: monitor.selectedFilter) { _, _ in scheduleRebuild() }
+        .onChange(of: searchText) { _, _ in scheduleRebuild() }
+        .onChange(of: sortOrder) { _, _ in rebuildDisplayedProcesses() }
         .toolbar {
             toolbarContent
         }
@@ -249,23 +230,12 @@ struct DetailView: View {
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            Picker("Sort", selection: $sortKey) {
-                ForEach(ProcessSortKey.allCases) { key in
-                    Text(key.label).tag(key)
-                }
-            }
-            .pickerStyle(.menu)
-            .help("Sort processes")
-
             Button {
-                sortAscending.toggle()
+                toggleCPUSort()
             } label: {
-                Label(
-                    sortAscending ? "Ascending" : "Descending",
-                    systemImage: sortAscending ? "arrow.up" : "arrow.down"
-                )
+                Label("Sort by CPU", systemImage: "gauge.with.dots.needle.67percent")
             }
-            .help(sortAscending ? "Sort ascending" : "Sort descending")
+            .help("Sort by CPU")
 
             Button {
                 if monitor.isRunning {
@@ -300,74 +270,49 @@ struct DetailView: View {
     private var subtitle: String {
         var parts = ["\(LucidFormat.count(displayedProcesses.count)) shown"]
         if let updated = monitor.lastUpdated {
-            let formatter = RelativeDateTimeFormatter()
-            formatter.unitsStyle = .abbreviated
-            parts.append("Updated \(formatter.localizedString(for: updated, relativeTo: Date()))")
+            if Date().timeIntervalSince(updated) < 2 {
+                parts.append("Updated just now")
+            } else {
+                let formatter = RelativeDateTimeFormatter()
+                formatter.unitsStyle = .abbreviated
+                parts.append("Updated \(formatter.localizedString(for: updated, relativeTo: Date()))")
+            }
         }
         return parts.joined(separator: " · ")
     }
 
-    private func rebuildDisplayedProcesses() {
-        var result = monitor.processes
-
-        switch monitor.selectedFilter {
-        case .all:
-            break
-        case .system:
-            result = result.filter { $0.origin == .system }
-        case .user:
-            result = result.filter { $0.origin == .user }
-        case .unknown:
-            result = result.filter { $0.origin == .unknown }
-        case .port(let port):
-            result = result.filter { $0.ports.contains(port) }
+    /// Coalesce table updates onto the next turn so NSTableView is not mutated
+    /// reentrantly while the search field is clearing.
+    private func scheduleRebuild() {
+        rebuildGeneration += 1
+        let generation = rebuildGeneration
+        DispatchQueue.main.async {
+            guard generation == rebuildGeneration else { return }
+            rebuildDisplayedProcesses()
         }
-
-        if !searchText.isEmpty {
-            let query = searchText
-            result = result.filter { process in
-                process.name.localizedCaseInsensitiveContains(query) ||
-                process.description.localizedCaseInsensitiveContains(query) ||
-                LucidFormat.pid(process.pid).contains(query)
-            }
-        }
-
-        // Swap operands for descending order instead of negating the result:
-        // `!(a < b)` is true for equal keys in both directions, which is not a
-        // strict weak ordering and makes rows with equal values (most have 0% CPU)
-        // shuffle on every refresh. Ties fall back to PID so order is deterministic.
-        result.sort { first, second in
-            let (lhs, rhs) = sortAscending ? (first, second) : (second, first)
-            let comparison: ComparisonResult
-            switch sortKey {
-            case .name:
-                comparison = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
-            case .origin:
-                comparison = compare(lhs.origin.rawValue, rhs.origin.rawValue)
-            case .description:
-                comparison = lhs.description.localizedCaseInsensitiveCompare(rhs.description)
-            case .cpu:
-                comparison = compare(lhs.cpuUsage, rhs.cpuUsage)
-            case .memory:
-                comparison = compare(lhs.memoryBytes, rhs.memoryBytes)
-            case .pid:
-                comparison = compare(lhs.pid, rhs.pid)
-            case .ports:
-                comparison = compare(lhs.ports.first ?? 0, rhs.ports.first ?? 0)
-            }
-            if comparison != .orderedSame {
-                return comparison == .orderedAscending
-            }
-            return first.pid < second.pid
-        }
-
-        displayedProcesses = result
     }
 
-    private func compare<T: Comparable>(_ lhs: T, _ rhs: T) -> ComparisonResult {
-        if lhs < rhs { return .orderedAscending }
-        if lhs > rhs { return .orderedDescending }
-        return .orderedSame
+    private func toggleCPUSort() {
+        sortOrder = [KeyPathComparator(\LucidProcess.cpuUsage, order: .reverse)]
+        scheduleRebuild()
+    }
+
+    private func rebuildDisplayedProcesses() {
+        let result = ProcessListQuery.apply(
+            processes: monitor.processes,
+            filter: monitor.selectedFilter,
+            searchText: searchText,
+            sortOrder: sortOrder
+        )
+
+        if result != displayedProcesses {
+            displayedProcesses = result
+        }
+
+        let visibleIDs = Set(result.map(\.identity))
+        if !selection.isSubset(of: visibleIDs) {
+            selection = selection.intersection(visibleIDs)
+        }
     }
 
     @ViewBuilder
@@ -538,6 +483,7 @@ struct DetailView: View {
             Text("Terminate \(LucidFormat.count(multiKillTargets.count)) processes? Protected system processes are excluded.")
         }
     }
+
 }
 
 struct ProcessInspectorView: View {
@@ -547,69 +493,61 @@ struct ProcessInspectorView: View {
     var body: some View {
         Group {
             if let process {
-                Form {
-                    Section("Process") {
-                        LabeledContent("Name") {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 6) {
                             Text(process.name)
+                                .font(.title2.weight(.semibold))
                                 .textSelection(.enabled)
-                        }
-                        LabeledContent("PID") {
-                            Text(verbatim: LucidFormat.pid(process.pid))
-                                .font(.body.monospacedDigit())
+                            Text(process.description)
+                                .font(.body)
+                                .foregroundStyle(.secondary)
                                 .textSelection(.enabled)
-                        }
-                        LabeledContent("Origin") {
                             OriginTag(origin: process.origin)
                         }
-                        LabeledContent("User ID") {
-                            Text(verbatim: LucidFormat.userID(process.userID))
-                                .font(.body.monospacedDigit())
-                        }
-                        LabeledContent("CPU") {
-                            Text(verbatim: process.cpuFormatted)
-                                .font(.body.monospacedDigit())
-                        }
-                        LabeledContent("Memory (RSS)") {
-                            Text(verbatim: process.memoryFormatted)
-                                .font(.body.monospacedDigit())
-                        }
-                        LabeledContent("Ports") {
-                            Text(verbatim: process.portsFormatted)
-                                .font(.body.monospacedDigit())
-                                .textSelection(.enabled)
-                        }
-                    }
 
-                    Section("Description") {
-                        Text(process.description)
-                            .textSelection(.enabled)
-                    }
-
-                    Section("Executable") {
-                        Text(process.exePath)
-                            .font(.system(.body, design: .monospaced))
-                            .textSelection(.enabled)
-                        Button("Copy Path") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(process.exePath, forType: .string)
+                        HStack(spacing: 16) {
+                            inspectorMetric(label: "CPU", value: process.cpuFormatted)
+                            inspectorMetric(label: "Memory", value: process.memoryFormatted)
+                            inspectorMetric(label: "PID", value: LucidFormat.pid(process.pid))
                         }
-                        Button("Show in Finder") {
-                            NSWorkspace.shared.selectFile(process.exePath, inFileViewerRootedAtPath: "")
-                        }
-                    }
 
-                    Section("Actions") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            labeledRow("Ports", process.portsFormatted)
+                            labeledRow("User ID", LucidFormat.userID(process.userID))
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Executable")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Text(process.exePath)
+                                    .font(.system(.caption, design: .monospaced))
+                                    .textSelection(.enabled)
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            Button("Copy Path") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(process.exePath, forType: .string)
+                            }
+                            Button("Show in Finder") {
+                                NSWorkspace.shared.selectFile(process.exePath, inFileViewerRootedAtPath: "")
+                            }
+                        }
+
                         if process.origin.allowsTermination {
                             Button("Kill Process", role: .destructive) {
                                 onKill(process)
                             }
                         } else {
-                            Text("Protected — system-origin processes cannot be terminated from Lucid.")
+                            Text("Protected system process. Lucid will not terminate it.")
+                                .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .formStyle(.grouped)
             } else {
                 ContentUnavailableView(
                     "No Selection",
@@ -619,5 +557,28 @@ struct ProcessInspectorView: View {
             }
         }
         .navigationTitle("Inspector")
+    }
+
+    private func inspectorMetric(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text(verbatim: value)
+                .font(.title3.monospacedDigit().weight(.medium))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func labeledRow(_ label: String, _ value: String) -> some View {
+        HStack {
+            Text(label)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(verbatim: value)
+                .font(.body.monospacedDigit())
+                .textSelection(.enabled)
+        }
+        .font(.callout)
     }
 }

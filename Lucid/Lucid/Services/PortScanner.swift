@@ -58,7 +58,7 @@ actor PortScanner {
         return cached
     }
 
-    private enum LsofError: Error {
+    enum LsofError: Error {
         case launchFailed(String)
         case nonZeroExit(Int32)
         case timedOut(TimeInterval)
@@ -84,7 +84,9 @@ actor PortScanner {
 
         let pipe = Pipe()
         process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
+        // Drain both streams through one pipe: on exit 1, an entirely empty
+        // result means no matching listeners, not an error with diagnostics.
+        process.standardError = pipe
 
         do {
             try process.run()
@@ -106,11 +108,18 @@ actor PortScanner {
             return .failure(.timedOut(lsofTimeout))
         }
 
-        guard process.terminationStatus == 0,
-              let output = String(data: data, encoding: .utf8) else {
+        guard let output = String(data: data, encoding: .utf8) else {
             return .failure(.nonZeroExit(process.terminationStatus))
         }
-        return .success(output)
+        return classifyLsofExit(process.terminationStatus, output: output)
+    }
+
+    static func classifyLsofExit(_ status: Int32, output: String) -> Result<String, LsofError> {
+        if status == 0 { return .success(output) }
+        if status == 1 && output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .success("")
+        }
+        return .failure(.nonZeroExit(status))
     }
 
     /// Parse `lsof -F pn` output. Each process record is a `p<pid>` line followed

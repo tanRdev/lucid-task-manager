@@ -303,6 +303,13 @@ final class LucidTests: XCTestCase {
         XCTAssertFalse(observation.confirms(original, port: 8000))
     }
 
+    func testEmptyListenerScanIsCurrentButDiagnosticsStayFailures() throws {
+        XCTAssertEqual(try PortScanner.classifyLsofExit(1, output: "").get(), "")
+        XCTAssertThrowsError(try PortScanner.classifyLsofExit(1, output: "lsof: permission denied").get())
+        XCTAssertThrowsError(try PortScanner.classifyLsofExit(1, output: "p123\\nn*:8080\\n").get())
+        XCTAssertThrowsError(try PortScanner.classifyLsofExit(2, output: "").get())
+    }
+
     func testMixedTerminationShowsEveryOutcome() {
         let risky = makeProcess(pid: 20)
         let survivor = makeProcess(pid: 30)

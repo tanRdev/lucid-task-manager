@@ -26,6 +26,7 @@ struct ProcessSampleInfo: Sendable {
     let memoryBytes: UInt64?
     let startTime: UInt64
     let userID: uid_t?
+    let isZombie: Bool
 }
 
 enum DarwinProcess {
@@ -81,7 +82,7 @@ enum DarwinProcess {
             return ProcessSampleInfo(cpuNanos: task.pti_total_user + task.pti_total_system,
                                      memoryBytes: task.pti_resident_size,
                                      startTime: bsd.pbi_start_tvsec * 1_000_000 + bsd.pbi_start_tvusec,
-                                     userID: bsd.pbi_uid)
+                                     userID: bsd.pbi_uid, isZombie: bsd.pbi_status == UInt32(SZOMB))
         }
         // Some processes expose identity/owner but not task accounting.
         var bsd = proc_bsdinfo()
@@ -89,7 +90,7 @@ enum DarwinProcess {
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, bsdSize) == bsdSize else { return nil }
         return ProcessSampleInfo(cpuNanos: nil, memoryBytes: nil,
                                  startTime: bsd.pbi_start_tvsec * 1_000_000 + bsd.pbi_start_tvusec,
-                                 userID: bsd.pbi_uid)
+                                 userID: bsd.pbi_uid, isZombie: bsd.pbi_status == UInt32(SZOMB))
     }
 
     /// Fail-closed identity comparison: a start time of 0 means the kernel
@@ -112,7 +113,7 @@ enum DarwinProcess {
 
     /// True while `pid` refers to a live process. `EPERM` still means alive.
     static func isAlive(pid: pid_t) -> Bool {
-        if kill(pid, 0) == 0 { return true }
+        if kill(pid, 0) == 0 { return getProcessInfo(pid: pid)?.isZombie != true }
         return errno == EPERM
     }
 

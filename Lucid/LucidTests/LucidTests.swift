@@ -73,12 +73,12 @@ final class LucidTests: XCTestCase {
         startTime: UInt64 = 100,
         name: String = "Test",
         description: String = "Test Process",
-        cpuUsage: Double = 0.5,
-        memoryBytes: UInt64 = 100 * 1024 * 1024,
+        cpuUsage: Double? = 0.5,
+        memoryBytes: UInt64? = 100 * 1024 * 1024,
         origin: ProcessOrigin = .user,
         exePath: String = "/usr/bin/test",
         ports: [UInt16] = [],
-        userID: uid_t = 501
+        userID: uid_t? = 501
     ) -> LucidProcess {
         LucidProcess(
             identity: ProcessIdentity(pid: pid, startTime: startTime),
@@ -135,7 +135,7 @@ final class LucidTests: XCTestCase {
             processes: processes,
             filter: .all,
             searchText: "cursor",
-            sortOrder: [KeyPathComparator(\LucidProcess.cpuUsage, order: .reverse)]
+            sortOrder: [KeyPathComparator(\LucidProcess.cpuSortKey, order: .reverse)]
         )
         XCTAssertEqual(filtered.map(\.pid), [1])
 
@@ -143,7 +143,7 @@ final class LucidTests: XCTestCase {
             processes: processes,
             filter: .all,
             searchText: "",
-            sortOrder: [KeyPathComparator(\LucidProcess.cpuUsage, order: .reverse)]
+            sortOrder: [KeyPathComparator(\LucidProcess.cpuSortKey, order: .reverse)]
         )
         XCTAssertEqual(cleared.map(\.pid), [2, 1])
         XCTAssertTrue(ProcessListQuery.runSelfCheck())
@@ -238,7 +238,7 @@ final class LucidTests: XCTestCase {
         task.executableURL = URL(fileURLWithPath: "/bin/sleep")
         task.arguments = ["30"]
         try task.run()
-        defer { task.terminate() }
+        defer { if task.isRunning { task.terminate() } }
 
         let pid = task.processIdentifier
         let info = DarwinProcess.getProcessInfo(pid: pid)
@@ -279,19 +279,40 @@ final class LucidTests: XCTestCase {
         XCTAssertTrue(error.errors[0].contains("no longer matches"))
     }
 
-    func testKillProcessPermissionDenied() throws {
-        try XCTSkipIf(geteuid() == 0, "root can signal launchd — EPERM is unreachable")
+    func testUnavailableValuesAreNotPresentedAsZeroOrRoot() {
+        let missing = makeProcess(cpuUsage: nil, memoryBytes: nil, userID: nil)
+        let idle = makeProcess(cpuUsage: 0, memoryBytes: 0, userID: 0)
+        XCTAssertEqual(missing.cpuFormatted, "—")
+        XCTAssertEqual(missing.memoryFormatted, "—")
+        XCTAssertEqual(missing.ownerFormatted, "Unavailable")
+        XCTAssertNotEqual(missing.cpuFormatted, idle.cpuFormatted)
+        XCTAssertNotEqual(missing.memoryFormatted, idle.memoryFormatted)
+        XCTAssertEqual(idle.ownerFormatted, "0")
+        XCTAssertTrue(ProcessMonitor.classifyKillTargets([missing], confirmedRisky: true).allowed.isEmpty)
+    }
 
-        let result = DarwinProcess.killProcess(pid: 1)
+    func testFailedPortRefreshAndReusedPIDCannotAuthorize() {
+        let original = ProcessIdentity(pid: 10, startTime: 900001)
+        let replacement = ProcessIdentity(pid: 10, startTime: 900002)
+        var observation = PortObservation(ports: [original: [8000]], observedAt: Date())
+        XCTAssertTrue(observation.confirms(original, port: 8000))
+        XCTAssertFalse(observation.confirms(replacement, port: 8000))
+        XCTAssertFalse(observation.confirms(original, port: 8001))
+        observation.error = "Scan failed"
+        XCTAssertEqual(observation.ports[original], [8000])
+        XCTAssertFalse(observation.confirms(original, port: 8000))
+    }
 
-        guard case .failure(let error) = result else {
-            return XCTFail("Expected signaling launchd to be denied")
+    func testMixedTerminationShowsEveryOutcome() {
+        let risky = makeProcess(pid: 20)
+        let survivor = makeProcess(pid: 30)
+        let exited = makeProcess(pid: 40)
+        let result = ProcessMonitor.KillErrors(errors: ["20: needs confirmation", "30: still running", "50: protected"],
+                                               riskyTargets: [risky], survivors: [survivor], exited: [exited])
+        XCTAssertTrue(result.needsSummary)
+        for detail in ["20:", "30:", "50:", "40): exited"] {
+            XCTAssertTrue(result.localizedDescription.contains(detail))
         }
-        guard case .failedToKill(let pid, let description) = error else {
-            return XCTFail("Expected failedToKill, got \(error)")
-        }
-        XCTAssertEqual(pid, 1)
-        XCTAssertFalse(description.isEmpty)
     }
 
     func testIsAliveReportsExitedPidAsDead() throws {

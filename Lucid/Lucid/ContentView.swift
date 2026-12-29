@@ -31,7 +31,7 @@ struct DetailView: View {
     @Environment(ProcessMonitor.self) var monitor
     @Binding var inspectorPresented: Bool
     @State private var searchText = ""
-    @State private var sortOrder = [KeyPathComparator(\LucidProcess.cpuUsage, order: .reverse)]
+    @State private var sortOrder = [KeyPathComparator(\LucidProcess.cpuSortKey, order: .reverse)]
     @State private var killTarget: LucidProcess?
     @State private var multiKillTargets: [LucidProcess] = []
     @State private var riskyKillTargets: [LucidProcess] = []
@@ -188,7 +188,7 @@ struct DetailView: View {
             } message: {
                 Text(forceQuitMessage)
             }
-            .alert("Kill Failed", isPresented: killErrorBinding) {
+            .alert("Termination Results", isPresented: killErrorBinding) {
                 Button("OK") { killError = nil }
             } message: {
                 Text(killError ?? "")
@@ -293,7 +293,7 @@ struct DetailView: View {
     }
 
     private func toggleCPUSort() {
-        sortOrder = [KeyPathComparator(\LucidProcess.cpuUsage, order: .reverse)]
+        sortOrder = [KeyPathComparator(\LucidProcess.cpuSortKey, order: .reverse)]
         scheduleRebuild()
     }
 
@@ -440,7 +440,9 @@ struct DetailView: View {
             selection.removeAll()
             monitor.refresh()
         case .failure(let error):
-            if !error.riskyTargets.isEmpty {
+            if error.needsSummary {
+                killError = error.localizedDescription
+            } else if !error.riskyTargets.isEmpty {
                 riskyKillTargets = error.riskyTargets
             } else if !error.survivors.isEmpty {
                 forceQuitTargets = error.survivors
@@ -514,7 +516,7 @@ struct ProcessInspectorView: View {
 
                         VStack(alignment: .leading, spacing: 8) {
                             labeledRow("Ports", process.portsFormatted)
-                            labeledRow("User ID", LucidFormat.userID(process.userID))
+                            labeledRow("User ID", process.ownerFormatted)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("Executable")
                                     .font(.caption.weight(.semibold))

@@ -1,14 +1,14 @@
 import Foundation
 
 struct SystemStats: Hashable {
-    let cpuUsage: Double
-    let memoryUsage: Double
-    let memoryBytes: UInt64
+    let cpuUsage: Double?
+    let memoryUsage: Double?
+    let memoryBytes: UInt64?
     let totalMemoryBytes: UInt64
     let timestamp: Date
 
-    var memoryMB: Double {
-        Double(memoryBytes) / (1024 * 1024)
+    var memoryMB: Double? {
+        memoryBytes.map { Double($0) / (1024 * 1024) }
     }
 
     var totalMemoryMB: Double {
@@ -20,6 +20,7 @@ struct SystemStats: Hashable {
     }
 
     var memoryFormatted: String {
+        guard let memoryMB else { return "—" }
         if memoryMB < 1024 {
             return String(format: "%.1f MB", memoryMB)
         } else {
@@ -29,10 +30,10 @@ struct SystemStats: Hashable {
     }
 
     var cpuFormatted: String {
-        String(format: "%.1f%%", cpuUsage)
+        cpuUsage.map { String(format: "%.0f%%", $0) } ?? "—"
     }
 
     var memoryPercentFormatted: String {
-        String(format: "%.1f%%", memoryUsage)
+        memoryUsage.map { String(format: "%.0f%%", $0) } ?? "—"
     }
 }

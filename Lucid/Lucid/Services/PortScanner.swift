@@ -1,10 +1,20 @@
 import Foundation
 
+/// A failed refresh retains display data, never authorization to act.
+struct PortObservation: Sendable {
+    var ports: [ProcessIdentity: [UInt16]] = [:]
+    var observedAt: Date?
+    var error: String?
+
+    func confirms(_ identity: ProcessIdentity, port: UInt16) -> Bool {
+        error == nil && observedAt != nil && identity.startTime != 0 &&
+            ports[identity]?.contains(port) == true
+    }
+}
+
 actor PortScanner {
-    private var cachedPorts: [pid_t: [UInt16]] = [:]
-    private var cacheTimestamp: Date = .distantPast
-    private let cacheTTL: TimeInterval = 15.0
-    private(set) var lastError: String?
+    private var cached = PortObservation()
+    private let cacheTTL: TimeInterval = 15
 
     /// Blocking lsof runs on a dedicated GCD queue — never on the cooperative
     /// pool, where a 100ms–1s+ read would stall unrelated tasks.
@@ -20,28 +30,32 @@ actor PortScanner {
 
     /// Runs `lsof -iTCP -sTCP:LISTEN -n -P -F pn` and returns pid -> [port].
     /// Results are cached for 15 seconds since port bindings change infrequently.
-    func getListeningPorts() async -> [pid_t: [UInt16]] {
-        if Date().timeIntervalSince(cacheTimestamp) < cacheTTL {
-            return cachedPorts
-        }
+    func getListeningPorts(forceRefresh: Bool = false) async -> PortObservation {
+        if !forceRefresh, cached.error == nil, let timestamp = cached.observedAt,
+           Date().timeIntervalSince(timestamp) < cacheTTL { return cached }
 
-        let result = await withCheckedContinuation { continuation in
+        // Serialization on the I/O queue also orders overlapping scans.
+        let (started, result) = await withCheckedContinuation { continuation in
             ioQueue.async {
-                continuation.resume(returning: Self.runLsof())
+                let started = Date()
+                continuation.resume(returning: (started, Self.runLsof()))
             }
         }
-
         switch result {
         case .failure(let error):
-            lastError = error.message
-            return cachedPorts
+            cached.error = error.message
         case .success(let output):
-            let parsed = Self.parseLsofOutput(output)
-            cachedPorts = parsed
-            cacheTimestamp = Date()
-            lastError = nil
-            return parsed
+            let scanStart = UInt64(started.timeIntervalSince1970 * 1_000_000)
+            var verified: [ProcessIdentity: [UInt16]] = [:]
+            for (pid, ports) in Self.parseLsofOutput(output) {
+                // A process born during/after enumeration may have reused the PID.
+                guard let birth = DarwinProcess.getProcessInfo(pid: pid)?.startTime,
+                      birth > 0, birth < scanStart else { continue }
+                verified[ProcessIdentity(pid: pid, startTime: birth)] = ports
+            }
+            cached = PortObservation(ports: verified, observedAt: started, error: nil)
         }
+        return cached
     }
 
     private enum LsofError: Error {

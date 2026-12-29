@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: ["main", "master"]
+    branches: ["main", "master", "dot/**"]
   pull_request:
 
 jobs:
@@ -39,3 +39,4 @@ jobs:
           ./build-app.sh debug
           APP="$(swift build --configuration debug --show-bin-path)/Lucid.app"
           codesign --verify --deep --strict "$APP"
+          LUCID_SELF_CHECK=1 "$APP/Contents/MacOS/Lucid"

@@ -2,7 +2,7 @@ import Foundation
 
 struct ProcessIdentity: Hashable, Codable, Sendable {
     let pid: pid_t
-    /// Kernel-reported process start time (seconds since epoch).
+    /// Kernel-reported process start time (microseconds since epoch).
     let startTime: UInt64
 
     init(pid: pid_t, startTime: UInt64) {
@@ -17,12 +17,12 @@ struct LucidProcess: Identifiable, Hashable, Comparable, Sendable {
     let identity: ProcessIdentity
     let name: String
     let description: String
-    let cpuUsage: Double
-    let memoryBytes: UInt64
+    let cpuUsage: Double?
+    let memoryBytes: UInt64?
     let origin: ProcessOrigin
     let exePath: String
     let ports: [UInt16]
-    let userID: uid_t
+    let userID: uid_t?
 
     var pid: pid_t { identity.pid }
     var startTime: UInt64 { identity.startTime }
@@ -38,11 +38,14 @@ struct LucidProcess: Identifiable, Hashable, Comparable, Sendable {
         lhs.name < rhs.name
     }
 
-    var memoryMB: Double {
-        Double(memoryBytes) / (1024 * 1024)
-    }
+    // Negative sort keys distinguish a missing observation from a real zero.
+    var cpuSortKey: Double { cpuUsage ?? -1 }
+    var memorySortKey: Double { memoryBytes.map { Double($0) } ?? -1 }
+    var ownerFormatted: String { userID.map(LucidFormat.userID) ?? "Unavailable" }
 
     var memoryFormatted: String {
+        guard let memoryBytes else { return "—" }
+        let memoryMB = Double(memoryBytes) / (1024 * 1024)
         if memoryMB < 1024 {
             return String(format: "%.1f MB", memoryMB)
         } else {
@@ -52,7 +55,7 @@ struct LucidProcess: Identifiable, Hashable, Comparable, Sendable {
     }
 
     var cpuFormatted: String {
-        String(format: "%.1f%%", cpuUsage)
+        cpuUsage.map { String(format: "%.1f%%", $0) } ?? "—"
     }
 
     var portsFormatted: String {

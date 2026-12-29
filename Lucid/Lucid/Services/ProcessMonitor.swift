@@ -8,7 +8,7 @@ struct ProcessSnapshot: Sendable {
     let processes: [LucidProcess]
     let filterCounts: ProcessMonitor.FilterCounts
     let activePorts: [UInt16]
-    let portError: String?
+    let portObservation: PortObservation
     /// Host-wide CPU busy % from `host_processor_info`; nil until the second sample.
     let hostCPUUsage: Double?
 }
@@ -18,8 +18,9 @@ actor ProcessSampler {
     private let portScanner = PortScanner()
     private var previousCPUTimes: [ProcessIdentity: UInt64] = [:]
     private var previousSampleInstant: ContinuousClock.Instant?
-    private var cachedPortMap: [pid_t: [UInt16]] = [:]
-    private var portSampleCounter = 0
+    func verifyPortBindings() async -> PortObservation {
+        await portScanner.getListeningPorts(forceRefresh: true)
+    }
     private var previousHostCPU: DarwinProcess.HostCPUSample?
 
     func sample(appNameMap: [pid_t: String]) async -> ProcessSnapshot {
@@ -33,14 +34,7 @@ actor ProcessSampler {
             return max(seconds, 0.001)
         }()
 
-        // Ports change slowly — refresh every 3rd sample (~6–9s) instead of every tick.
-        portSampleCounter += 1
-        var portError: String?
-        if portSampleCounter == 1 || portSampleCounter % 3 == 0 || cachedPortMap.isEmpty {
-            cachedPortMap = await portScanner.getListeningPorts()
-            portError = await portScanner.lastError
-        }
-        let portMap = cachedPortMap
+        let portObservation = await portScanner.getListeningPorts()
         let prevCPUTimes = previousCPUTimes
 
         // Serial scan is faster than TaskGroup for syscall-bound work (less scheduling overhead).
@@ -66,20 +60,17 @@ actor ProcessSampler {
             let info = DarwinProcess.getProcessInfo(pid: pid)
             let identity = ProcessIdentity(pid: pid, startTime: info?.startTime ?? 0)
 
-            let cpuUsage: Double
-            if let info {
-                let previousNanos = prevCPUTimes[identity] ?? info.cpuNanos
-                cpuUsage = DarwinProcess.calculateCPUPercentage(
-                    currentNanos: info.cpuNanos,
-                    previousNanos: previousNanos,
-                    elapsedSeconds: measuredElapsed
-                )
-                currentCPUTimes[identity] = info.cpuNanos
-            } else {
-                cpuUsage = 0
+            var cpuUsage: Double?
+            if let nanos = info?.cpuNanos, identity.startTime != 0 {
+                if let previous = prevCPUTimes[identity], nanos >= previous {
+                    cpuUsage = DarwinProcess.calculateCPUPercentage(
+                        currentNanos: nanos, previousNanos: previous, elapsedSeconds: measuredElapsed
+                    )
+                }
+                currentCPUTimes[identity] = nanos
             }
 
-            let ports = portMap[pid] ?? []
+            let ports = portObservation.ports[identity] ?? []
             for port in ports { portSet.insert(port) }
 
             switch origin {
@@ -94,11 +85,11 @@ actor ProcessSampler {
                     name: name,
                     description: description,
                     cpuUsage: cpuUsage,
-                    memoryBytes: info?.memoryBytes ?? 0,
+                    memoryBytes: info?.memoryBytes,
                     origin: origin,
                     exePath: exePath,
                     ports: ports,
-                    userID: info?.userID ?? 0
+                    userID: info?.userID
                 )
             )
         }
@@ -128,7 +119,7 @@ actor ProcessSampler {
             processes: newProcesses,
             filterCounts: counts,
             activePorts: portSet.sorted(),
-            portError: portError,
+            portObservation: portObservation,
             hostCPUUsage: hostCPUUsage
         )
     }
@@ -140,9 +131,9 @@ final class ProcessMonitor {
     // MARK: - Observable State
     var processes: [LucidProcess] = []
     var stats: SystemStats = SystemStats(
-        cpuUsage: 0,
-        memoryUsage: 0,
-        memoryBytes: 0,
+        cpuUsage: nil,
+        memoryUsage: nil,
+        memoryBytes: nil,
         totalMemoryBytes: 0,
         timestamp: Date()
     )
@@ -153,6 +144,7 @@ final class ProcessMonitor {
     var isLoading = true
     var selectedFilter: FilterCategory = .all
     var filterCounts = FilterCounts()
+    var portObservation = PortObservation()
     var activePorts: [UInt16] = []
 
     struct FilterCounts: Sendable {
@@ -248,11 +240,9 @@ final class ProcessMonitor {
             let snapshot = await self.sampler.sample(appNameMap: appNameMap)
             guard !Task.isCancelled else { return }
 
-            if case .port(let port) = self.selectedFilter, !snapshot.activePorts.contains(port) {
+            if snapshot.portObservation.error == nil, case .port(let port) = self.selectedFilter, !snapshot.activePorts.contains(port) {
                 self.lastError = "Port \(LucidFormat.port(port)) is no longer listening. Showing all processes."
                 self.selectedFilter = .all
-            } else if let portError = snapshot.portError {
-                self.lastError = portError
             }
 
             // Disable implicit animations so Table swaps don't hitch the window.
@@ -261,6 +251,7 @@ final class ProcessMonitor {
             withTransaction(transaction) {
                 self.processes = snapshot.processes
                 self.filterCounts = snapshot.filterCounts
+                self.portObservation = snapshot.portObservation
                 self.activePorts = snapshot.activePorts
                 self.lastUpdated = Date()
                 self.isLoading = false
@@ -277,8 +268,9 @@ final class ProcessMonitor {
         if process.origin.requiresConfirmation {
             return "origin is unknown"
         }
-        if process.userID != currentUserID {
-            return "owned by uid \(process.userID), not the current user (\(currentUserID))"
+        guard let owner = process.userID else { return "owner is unavailable" }
+        if owner != currentUserID {
+            return "owned by uid \(owner), not the current user (\(currentUserID))"
         }
         return nil
     }
@@ -295,13 +287,17 @@ final class ProcessMonitor {
 
         for process in processes {
             if process.origin.isProtected {
-                errors.append("\(process.name): protected system process")
+                errors.append("\(process.name) (PID \(process.pid)): protected system process")
+                continue
+            }
+            guard process.userID != nil, process.startTime != 0 else {
+                errors.append("\(process.name) (PID \(process.pid)): identity or owner unavailable; not signaled")
                 continue
             }
             if !confirmedRisky,
                let risk = riskFactor(for: process, currentUserID: currentUserID) {
                 risky.append(process)
-                errors.append("\(process.name): \(risk) — confirmation required")
+                errors.append("\(process.name) (PID \(process.pid)): \(risk) — confirmation required")
                 continue
             }
             allowed.append(process)
@@ -312,7 +308,9 @@ final class ProcessMonitor {
     /// Identity re-check (PID-reuse guard) then SIGTERM, or SIGKILL when `force`.
     @discardableResult
     private func signalKill(_ process: LucidProcess, force: Bool) -> Result<Void, DarwinError> {
-        guard DarwinProcess.matchesIdentity(process.identity, expectedName: process.name) else {
+        guard let owner = process.userID,
+              DarwinProcess.getProcessInfo(pid: process.pid)?.userID == owner,
+              DarwinProcess.matchesIdentity(process.identity, expectedName: process.name) else {
             return .failure(.identityMismatch(pid: process.pid))
         }
         return DarwinProcess.killProcess(pid: process.pid, force: force)
@@ -325,7 +323,8 @@ final class ProcessMonitor {
     func killProcesses(
         _ processes: [LucidProcess],
         confirmedRisky: Bool = false,
-        force: Bool = false
+        force: Bool = false,
+        requiringPort port: UInt16? = nil
     ) async -> Result<Void, KillErrors> {
         let classification = Self.classifyKillTargets(
             processes,
@@ -334,12 +333,23 @@ final class ProcessMonitor {
         var errors = classification.errors
         var signaled: [LucidProcess] = []
 
+        // Never authorize a port action from a display snapshot, including retries.
+        let bindings: PortObservation?
+        if port != nil && !classification.allowed.isEmpty {
+            bindings = await sampler.verifyPortBindings()
+        } else {
+            bindings = nil
+        }
         for process in classification.allowed {
+            if let port, bindings?.confirms(process.identity, port: port) != true {
+                errors.append("\(process.name) (PID \(process.pid)): could not verify listener on port \(port); not signaled")
+                continue
+            }
             switch signalKill(process, force: force) {
             case .success:
                 signaled.append(process)
             case .failure(let error):
-                errors.append("\(process.name): \(error.localizedDescription)")
+                errors.append("\(process.name) (PID \(process.pid)): \(error.localizedDescription)")
             }
         }
 
@@ -348,7 +358,7 @@ final class ProcessMonitor {
             survivors = await waitForExit(signaled, timeout: .milliseconds(1200))
             for process in survivors {
                 let signal = force ? "SIGKILL" : "SIGTERM"
-                errors.append("\(process.name): still running after \(signal)")
+                errors.append("\(process.name) (PID \(process.pid)): still running after \(signal)")
             }
         }
 
@@ -357,7 +367,8 @@ final class ProcessMonitor {
                 KillErrors(
                     errors: errors,
                     riskyTargets: classification.risky,
-                    survivors: survivors
+                    survivors: force ? [] : survivors,
+                    exited: signaled.filter { !survivors.contains($0) }
                 )
             )
         }
@@ -370,7 +381,13 @@ final class ProcessMonitor {
         var remaining = processes
         while !remaining.isEmpty, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(100))
-            remaining = remaining.filter { DarwinProcess.isAlive(pid: $0.pid) }
+            remaining = remaining.filter { process in
+                guard DarwinProcess.isAlive(pid: process.pid) else { return false }
+                // Loss of visibility alone does not prove exit. A new identity does.
+                guard let start = DarwinProcess.getProcessInfo(pid: process.pid)?.startTime,
+                      start != 0 else { return true }
+                return start == process.startTime
+            }
         }
         return remaining
     }
@@ -392,32 +409,29 @@ final class ProcessMonitor {
         /// candidates for an explicit SIGKILL escalation.
         var survivors: [LucidProcess] = []
 
+        var exited: [LucidProcess] = []
+
+        /// Mixed outcomes are shown together, never hidden by a follow-up dialog.
+        var needsSummary: Bool {
+            !exited.isEmpty || (errors.count != riskyTargets.count && errors.count != survivors.count)
+        }
         var errorDescription: String? {
-            errors.joined(separator: "\n")
+            (exited.map { "\($0.name) (PID \($0.pid)): exited" } + errors).joined(separator: "\n")
         }
         var localizedDescription: String {
-            errors.joined(separator: "\n")
+            (exited.map { "\($0.name) (PID \($0.pid)): exited" } + errors).joined(separator: "\n")
         }
     }
 
     private func updateSystemStats(using snapshot: ProcessSnapshot) {
         let memory = DarwinProcess.hostMemoryUsedBytes()
         let totalMemory = memory?.total ?? ProcessInfo.processInfo.physicalMemory
-        let usedMemory = memory?.used ?? 0
-
-        // Prefer the kernel's host-wide figure; fall back to the per-process
-        // sum for the first sample (no delta yet) or if host_processor_info fails.
-        let totalCPU = snapshot.hostCPUUsage ?? DarwinProcess.calculateSystemCPUPercentage(
-            processCPUPercentages: snapshot.processes.map(\.cpuUsage),
-            coreCount: ProcessInfo.processInfo.activeProcessorCount
-        )
-
-        let memoryPercent = totalMemory > 0
-            ? (Double(usedMemory) / Double(totalMemory)) * 100
-            : 0
-
+        let usedMemory = memory?.used
+        let memoryPercent = usedMemory.flatMap { used in
+            totalMemory > 0 ? Double(used) / Double(totalMemory) * 100 : nil
+        }
         stats = SystemStats(
-            cpuUsage: totalCPU,
+            cpuUsage: snapshot.hostCPUUsage,
             memoryUsage: memoryPercent,
             memoryBytes: usedMemory,
             totalMemoryBytes: totalMemory,

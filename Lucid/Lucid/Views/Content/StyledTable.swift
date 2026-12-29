@@ -29,9 +29,9 @@ struct StyledTable: View {
                 .frame(width: 78, alignment: .leading)
             sortHeader("Description", keyPath: \.description, alignment: .leading)
                 .frame(minWidth: 120, maxWidth: .infinity, alignment: .leading)
-            sortHeader("CPU", keyPath: \.cpuUsage, alignment: .trailing)
+            sortHeader("CPU", keyPath: \.cpuSortKey, alignment: .trailing)
                 .frame(width: 58, alignment: .trailing)
-            sortHeader("Memory", keyPath: \.memoryBytes, alignment: .trailing)
+            sortHeader("Memory", keyPath: \.memorySortKey, alignment: .trailing)
                 .frame(width: 78, alignment: .trailing)
             sortHeader("PID", keyPath: \.pid, alignment: .trailing)
                 .frame(width: 56, alignment: .trailing)
@@ -76,7 +76,7 @@ struct StyledTable: View {
             let next: SortOrder = current.order == .forward ? .reverse : .forward
             sortOrder = [KeyPathComparator(keyPath, order: next)]
         } else {
-            let defaultOrder: SortOrder = (keyPath == \.cpuUsage || keyPath == \.memoryBytes) ? .reverse : .forward
+            let defaultOrder: SortOrder = (keyPath == \.cpuSortKey || keyPath == \.memorySortKey) ? .reverse : .forward
             sortOrder = [KeyPathComparator(keyPath, order: defaultOrder)]
         }
     }
@@ -103,7 +103,7 @@ private struct ProcessRow: View {
 
             Text(verbatim: process.cpuFormatted)
                 .font(.body.monospacedDigit())
-                .foregroundStyle(process.cpuUsage >= 80 ? LucidTheme.statusCritical : .primary)
+                .foregroundStyle(process.cpuSortKey >= 80 ? LucidTheme.statusCritical : .primary)
                 .frame(width: 58, alignment: .trailing)
 
             Text(verbatim: process.memoryFormatted)

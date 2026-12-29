@@ -22,10 +22,10 @@ enum DarwinError: Error, LocalizedError, Sendable {
 }
 
 struct ProcessSampleInfo: Sendable {
-    let cpuNanos: UInt64
-    let memoryBytes: UInt64
+    let cpuNanos: UInt64?
+    let memoryBytes: UInt64?
     let startTime: UInt64
-    let userID: uid_t
+    let userID: uid_t?
 }
 
 enum DarwinProcess {
@@ -72,24 +72,24 @@ enum DarwinProcess {
     }
 
     static func getProcessInfo(pid: pid_t) -> ProcessSampleInfo? {
-        var taskInfo = proc_taskinfo()
-        let taskInfoSize = MemoryLayout<proc_taskinfo>.stride
-        let taskRet = proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &taskInfo, Int32(taskInfoSize))
-        guard taskRet > 0 else { return nil }
-
-        var bsdInfo = proc_bsdinfo()
-        let bsdSize = MemoryLayout<proc_bsdinfo>.stride
-        let bsdRet = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsdInfo, Int32(bsdSize))
-
-        let startTime = bsdRet > 0 ? bsdInfo.pbi_start_tvsec : 0
-        let userID = bsdRet > 0 ? bsdInfo.pbi_uid : 0
-
-        return ProcessSampleInfo(
-            cpuNanos: taskInfo.pti_total_user + taskInfo.pti_total_system,
-            memoryBytes: UInt64(taskInfo.pti_resident_size),
-            startTime: startTime,
-            userID: userID
-        )
+        // One kernel snapshot binds task counters to the process instance.
+        var all = proc_taskallinfo()
+        let size = Int32(MemoryLayout<proc_taskallinfo>.stride)
+        if proc_pidinfo(pid, PROC_PIDTASKALLINFO, 0, &all, size) == size {
+            let bsd = all.pbsd
+            let task = all.ptinfo
+            return ProcessSampleInfo(cpuNanos: task.pti_total_user + task.pti_total_system,
+                                     memoryBytes: task.pti_resident_size,
+                                     startTime: bsd.pbi_start_tvsec * 1_000_000 + bsd.pbi_start_tvusec,
+                                     userID: bsd.pbi_uid)
+        }
+        // Some processes expose identity/owner but not task accounting.
+        var bsd = proc_bsdinfo()
+        let bsdSize = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, bsdSize) == bsdSize else { return nil }
+        return ProcessSampleInfo(cpuNanos: nil, memoryBytes: nil,
+                                 startTime: bsd.pbi_start_tvsec * 1_000_000 + bsd.pbi_start_tvusec,
+                                 userID: bsd.pbi_uid)
     }
 
     /// Fail-closed identity comparison: a start time of 0 means the kernel

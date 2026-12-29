@@ -2,6 +2,9 @@ import SwiftUI
 
 struct SidebarView: View {
     @Environment(ProcessMonitor.self) var monitor
+    @State private var portTargets: [LucidProcess] = []
+    @State private var protectedPortTargets: [LucidProcess] = []
+    @State private var followUpPort: UInt16?
     @State private var portToKill: UInt16?
     @State private var killError: String?
     @State private var riskyKillTargets: [LucidProcess] = []
@@ -76,12 +79,24 @@ struct SidebarView: View {
                     .tag(FilterCategory.unknown)
                 }
 
+            if let scanError = monitor.portObservation.error {
+                Section("Port scan") {
+                    Text(monitor.portObservation.observedAt.map {
+                        "Stale since \($0.formatted(date: .omitted, time: .standard)): \(scanError)"
+                    } ?? "Unavailable: \(scanError)")
+                    .font(.caption)
+                }
+            }
             if !monitor.activePorts.isEmpty {
                 Section("Ports") {
                     ForEach(monitor.activePorts, id: \.self) { port in
                         PortFilterRow(
                             port: port,
-                            onKill: { portToKill = port }
+                            onKill: {
+                                portTargets = monitor.killableProcesses(onPort: port)
+                                protectedPortTargets = monitor.protectedProcesses(onPort: port)
+                                portToKill = port
+                            }
                         )
                         .tag(FilterCategory.port(port))
                     }
@@ -118,7 +133,7 @@ struct SidebarView: View {
             isPresented: portKillBinding,
             presenting: portToKill
         ) { port in
-            let killable = monitor.killableProcesses(onPort: port)
+            let killable = portTargets
             if killable.isEmpty {
                 Button("OK", role: .cancel) { portToKill = nil }
             } else {
@@ -127,7 +142,8 @@ struct SidebarView: View {
                     role: .destructive
                 ) {
                     portToKill = nil
-                    runKill(killable)
+                    followUpPort = port
+                    runKill(killable, onPort: port)
                 }
                 Button("Cancel", role: .cancel) { portToKill = nil }
             }
@@ -141,7 +157,7 @@ struct SidebarView: View {
             Button("Kill Anyway", role: .destructive) {
                 let targets = riskyKillTargets
                 riskyKillTargets = []
-                runKill(targets, confirmedRisky: true)
+                runKill(targets, onPort: followUpPort, confirmedRisky: true)
             }
             Button("Cancel", role: .cancel) { riskyKillTargets = [] }
         } message: {
@@ -154,13 +170,13 @@ struct SidebarView: View {
             Button("Force Quit (SIGKILL)", role: .destructive) {
                 let targets = forceQuitTargets
                 forceQuitTargets = []
-                runKill(targets, confirmedRisky: true, force: true)
+                runKill(targets, onPort: followUpPort, confirmedRisky: true, force: true)
             }
             Button("Cancel", role: .cancel) { forceQuitTargets = [] }
         } message: {
             Text(forceQuitMessage)
         }
-        .alert("Kill Failed", isPresented: killErrorBinding) {
+        .alert("Termination Results", isPresented: killErrorBinding) {
             Button("OK") { killError = nil }
         } message: {
             Text(killError ?? "")
@@ -195,13 +211,13 @@ struct SidebarView: View {
         HStack(spacing: 12) {
             MetricItem(
                 label: "CPU",
-                value: String(format: "%.0f%%", monitor.stats.cpuUsage),
+                value: monitor.stats.cpuFormatted,
                 threshold: 80.0,
                 currentValue: monitor.stats.cpuUsage
             )
             MetricItem(
                 label: "Memory",
-                value: String(format: "%.0f%%", monitor.stats.memoryUsage),
+                value: monitor.stats.memoryPercentFormatted,
                 threshold: 80.0,
                 currentValue: monitor.stats.memoryUsage
             )
@@ -221,6 +237,7 @@ struct SidebarView: View {
 
     private func runKill(
         _ targets: [LucidProcess],
+        onPort port: UInt16?,
         confirmedRisky: Bool = false,
         force: Bool = false
     ) {
@@ -228,13 +245,16 @@ struct SidebarView: View {
             let result = await monitor.killProcesses(
                 targets,
                 confirmedRisky: confirmedRisky,
-                force: force
+                force: force,
+                requiringPort: port
             )
             switch result {
             case .success:
                 monitor.refresh()
             case .failure(let error):
-                if !error.riskyTargets.isEmpty {
+                if error.needsSummary {
+                    killError = error.localizedDescription
+                } else if !error.riskyTargets.isEmpty {
                     riskyKillTargets = error.riskyTargets
                 } else if !error.survivors.isEmpty {
                     forceQuitTargets = error.survivors
@@ -269,8 +289,8 @@ struct SidebarView: View {
     }
 
     private func portKillMessage(for port: UInt16) -> Text {
-        let killable = monitor.killableProcesses(onPort: port)
-        let protected = monitor.protectedProcesses(onPort: port)
+        let killable = portTargets
+        let protected = protectedPortTargets
         var lines: [String] = []
         if killable.isEmpty {
             lines.append("No unprotected processes are listening on port \(LucidFormat.port(port)).")
@@ -302,9 +322,10 @@ struct MetricItem: View {
     let label: String
     let value: String
     let threshold: Double
-    let currentValue: Double
+    let currentValue: Double?
 
     private var statusColor: Color {
+        guard let currentValue else { return .secondary }
         if currentValue >= threshold {
             return LucidTheme.statusCritical
         } else if currentValue >= threshold * 0.7 {

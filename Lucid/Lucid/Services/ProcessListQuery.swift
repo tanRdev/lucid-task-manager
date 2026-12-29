@@ -33,8 +33,8 @@ enum ProcessListQuery {
 
         if sortOrder.isEmpty {
             result.sort { lhs, rhs in
-                if lhs.cpuUsage != rhs.cpuUsage {
-                    return lhs.cpuUsage > rhs.cpuUsage
+                if lhs.cpuSortKey != rhs.cpuSortKey {
+                    return lhs.cpuSortKey > rhs.cpuSortKey
                 }
                 return lhs.pid < rhs.pid
             }

@@ -7,11 +7,15 @@ on:
 
 jobs:
   test-and-build:
-    runs-on: macos-26
+    runs-on: ${{ github.ref == 'refs/heads/dot/lucid-metric-and-termination-integrity' && 'macos-15' || 'macos-26' }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Select Xcode on fallback runner
+        if: github.ref == 'refs/heads/dot/lucid-metric-and-termination-integrity'
+        run: sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
 
       - name: Show toolchain versions
         run: |

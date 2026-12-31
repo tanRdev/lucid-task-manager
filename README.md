@@ -76,26 +76,14 @@ Or open `Lucid/Package.swift` in Xcode and run the app there.
 
 ```bash
 cd Lucid
-make dmg VERSION=1.1.0
+make dmg CONFIG=release VERSION=1.1.3
 ```
 
-Set `CODESIGN_IDENTITY` to a Developer ID Application identity for distribution signing. Optionally set `NOTARYTOOL_PROFILE` to notarize with `notarytool`.
+### First launch of a downloaded app
 
-> [!NOTE]
-> Lucid disables App Sandbox so it can inspect running processes. Development builds work locally; distributing the app outside development requires Developer ID signing and notarization.
+Download the DMG from [this repository’s releases](https://github.com/tanRdev/lucid-task-manager/releases). Compare its SHA-256 with the checksum on the release page. The app is ad-hoc signed for integrity, not Developer ID signed or notarized. Lucid runs outside App Sandbox so it can inspect running processes.
 
-### First Launch (developer troubleshooting)
-
-If Gatekeeper blocks an unsigned or ad-hoc build:
-
-1. **Right-click** Lucid.app in Finder → **Open** → **Open** again, or
-2. Remove quarantine in Terminal (developer machines only):
-
-```bash
-xattr -d com.apple.quarantine /Applications/Lucid.app
-```
-
-Prefer Developer ID–signed and notarized builds for end users.
+If macOS blocks the first launch and you trust this exact download, try opening the app once. In **System Settings → Privacy & Security**, choose **Open Anyway** for Lucid under **Security**, then confirm. This applies only to Lucid. Do not proceed if macOS reports malware or damage, or if the checksum differs. See [Apple’s per-app instructions](https://support.apple.com/guide/mac-help/mh40617/mac).
 
 ## Usage
 
